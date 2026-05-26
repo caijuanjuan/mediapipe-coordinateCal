@@ -12,59 +12,15 @@ from pathlib import Path
 import cv2
 
 
-class GestureSequenceAnalyzer:
-    """Analyzes gesture sequences to detect screw-turning motions."""
-
-    def __init__(self, window_size: int = 5):
-        self.gesture_history: deque = deque(maxlen=window_size)
-        self.motion_type = "Unknown"
-
-    def update(self, gesture: str) -> str:
-        """
-        Update with new gesture and return motion type.
-
-        Returns: "拧螺丝" if Open-Pinch alternating pattern detected, else gesture as-is
-        """
-        # Extract base gesture (remove any markers)
-        base_gesture = gesture.split(" (")[0] if " (" in gesture else gesture
-        self.gesture_history.append(base_gesture)
-
-        # Check for Open-Pinch alternating pattern (at least 3 transitions)
-        if len(self.gesture_history) >= 3:
-            self.motion_type = self._detect_screw_turning()
-            if self.motion_type == "拧螺丝":
-                return gesture + " (拧螺丝)"
-
-        return gesture
-
-    def _detect_screw_turning(self) -> str:
-        """Detect alternating Open-Pinch pattern: Open↔Pinch↔Open↔Pinch..."""
-        gestures = list(self.gesture_history)
-
-        # Count transitions between Open and Pinch
-        open_pinch_count = 0
-        for i in range(len(gestures) - 1):
-            curr = "Open" in gestures[i]
-            next_ = "Open" in gestures[i + 1]
-            # Transition: Open→Pinch or Pinch→Open
-            if curr != next_:
-                open_pinch_count += 1
-
-        # If we see 5+ alternations in 60 frames, it's likely screw-turning
-        if open_pinch_count >= 5:
-            return "拧螺丝"
-
-        return "Unknown"
-
 
 # ════════════════════════════════════════════════════════
 #  USER CONFIGURATION — edit these variables
 # ════════════════════════════════════════════════════════
 
 MODEL_TYPE = "mediapipe"  # Model backend: 'mediapipe'  or  'rtmpose'
-INPUT_SOURCE = "hand10.mp4"  # Input:  path to a video file, or 0 / 1 / ... for a webcam index
-OUTPUT_PATH = "hand10-mediapipe-1.mp4"  # Output: path to save the result video, or None to skip saving
-gesture_log_file = "hand10-mediapipe-1.txt"  # Output: path to save the gesture log, or None to skip saving
+INPUT_SOURCE = "video/hand10.mp4"  # Input:  path to a video file, or 0 / 1 / ... for a webcam index
+OUTPUT_PATH = "video/hand10-mediapipe-3.mp4"  # Output: path to save the result video, or None to skip saving
+gesture_log_file = "video/hand10-mediapipe-3.txt"  # Output: path to save the gesture log, or None to skip saving
 SHOW_PREVIEW = False  # Show a live preview window (press Q to quit early)
 
 # ════════════════════════════════════════════════════════
@@ -77,10 +33,8 @@ def main():
 
     # ── Init ─────────────────────────────────────────────────────────────────
     detector = get_detector(MODEL_TYPE)
-    recognizer = GestureRecognizer()
+    recognizers: dict = {}   # handedness → GestureRecognizer (one per hand)
     visualizer = Visualizer()
-    sequence_analyzer = GestureSequenceAnalyzer(window_size=60)
-
     # ── Open source ──────────────────────────────────────────────────────────
     src = INPUT_SOURCE if isinstance(INPUT_SOURCE, int) else str(INPUT_SOURCE)
     cap = cv2.VideoCapture(src)
@@ -142,16 +96,13 @@ def main():
 
         # Gesture recognition
         t = time.perf_counter()
-        gestures = [
-            recognizer.recognize(h["keypoints"], h.get("handedness", "Unknown"))
-            for h in hands
-        ]
+        gestures = []
+        for h in hands:
+            side = h.get("handedness", "Unknown")
+            if side not in recognizers:
+                recognizers[side] = GestureRecognizer()
+            gestures.append(recognizers[side].recognize(h["keypoints"], side))
         step_times["gesture"].append(time.perf_counter() - t)
-
-        # Apply gesture sequence analysis (for screw-turning detection)
-        # Analyze the first hand (or primary hand)
-        if gestures:
-            gestures[0] = sequence_analyzer.update(gestures[0])
 
         # Log gestures to file (one line per frame)
         hands_count = len(hands)
