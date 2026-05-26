@@ -1,10 +1,14 @@
 """
-Three-gesture hand recognizer: 握拳 Fist · 抓握 Grasp · 转动 Rotation
-Input: 21 MediaPipe-format keypoints, (21, 2) or (21, 3) pixel coords.
+Three-gesture hand recognizer: 握拳 Fist · 抓握 Grasp · 抓握+转动 Rotation
 
-Decision logic:
-  1. Curl ratios → 握拳 (tight) or 抓握 zone (partial)
-  2. Inside 抓握 zone: thumb angle in palm frame → if rotating → 转动
+Screwing (转动) detection uses a dual criterion:
+  1. Wrist stable in world frame  — rules out whole-hand translation/rotation
+  2. Fingertips rotating in palm's local coordinate frame — finger-driven motion
+
+The local frame is built with WRIST as origin and WRIST→MIDDLE_MCP as the
+forward axis, normalized by palm size.  Any rigid-body motion of the whole hand
+leaves local-frame coordinates unchanged; only finger movement relative to the
+palm changes them.
 """
 
 from collections import deque
@@ -17,6 +21,7 @@ MIDDLE_MCP, MIDDLE_PIP, MIDDLE_DIP, MIDDLE_TIP = 9, 10, 11, 12
 RING_MCP,   RING_PIP,   RING_DIP,   RING_TIP   = 13, 14, 15, 16
 PINKY_MCP,  PINKY_PIP,  PINKY_DIP,  PINKY_TIP  = 17, 18, 19, 20
 
+# (tip, mcp) pairs for curl-ratio computation
 _FINGERS = (
     (INDEX_TIP,  INDEX_MCP),
     (MIDDLE_TIP, MIDDLE_MCP),
@@ -24,17 +29,28 @@ _FINGERS = (
     (PINKY_TIP,  PINKY_MCP),
 )
 
+# Tips tracked for rotation — thumb most visible during screwing, index/middle confirm
+_ROT_TIPS = (THUMB_TIP, INDEX_TIP, MIDDLE_TIP)
+
 
 class GestureRecognizer:
     """
     Stateful three-class gesture recognizer.
-    One instance per tracked hand.
+    Create one instance per tracked hand to keep histories independent.
     """
 
-    def __init__(self, history_len: int = 12):
-        self._thumb_angle_hist: deque = deque(maxlen=history_len)
+    def __init__(self, history_len: int = 20):
+        # World-coordinate wrist positions (raw pixels)
+        self._wrist_pos_hist:    deque = deque(maxlen=history_len)
+        # Palm size (pixels) for normalization
+        self._palm_size_hist:    deque = deque(maxlen=history_len)
+        # Angular positions (rad) of [THUMB, INDEX, MIDDLE] tips in local frame
+        self._local_angles_hist: deque = deque(maxlen=history_len)
 
     # ── Geometry ──────────────────────────────────────────────────────────────
+
+    def _palm_size(self, kpts: np.ndarray) -> float:
+        return float(np.linalg.norm(kpts[MIDDLE_MCP] - kpts[WRIST])) + 1e-6
 
     def _curl_ratios(self, kpts: np.ndarray) -> np.ndarray:
         """
@@ -51,46 +67,91 @@ class GestureRecognizer:
             for tip, mcp in _FINGERS
         ])
 
-    def _thumb_palm_angle(self, kpts: np.ndarray) -> float:
+    def _to_local(self, kpts: np.ndarray) -> np.ndarray:
         """
-        Angle of the thumb tip in the palm's own coordinate frame
-        (forward = wrist→middle-MCP, side = perpendicular).
+        Transform all 21 keypoints into the palm's local coordinate frame.
 
-        This is invariant to whole-hand translation and rotation — it only
-        changes when the thumb moves *relative to the palm*, which is the
-        primary signal for finger-driven screwing motion.
+        Steps:
+          1. Translate: subtract WRIST so wrist becomes origin
+          2. Rotate:    project onto (forward, side) axes where
+                        forward = unit(MIDDLE_MCP - WRIST)
+                        side    = perpendicular to forward (left-hand rule)
+          3. Scale:     divide by palm size
+
+        After this transform, rigid-body motion of the whole hand (translation,
+        rotation, zoom) has no effect.  Only finger motion relative to the palm
+        changes the local coordinates.
         """
         wrist = kpts[WRIST]
-        fwd = kpts[MIDDLE_MCP] - wrist
-        fwd = fwd / (np.linalg.norm(fwd) + 1e-6)
-        side = np.array([-fwd[1], fwd[0]])
-        thumb_vec = kpts[THUMB_TIP] - wrist
-        return float(np.degrees(np.arctan2(
-            float(np.dot(thumb_vec, side)),
-            float(np.dot(thumb_vec, fwd))
-        )))
+        fwd   = kpts[MIDDLE_MCP] - wrist
+        scale = np.linalg.norm(fwd) + 1e-6
+        fwd   = fwd / scale
+        side  = np.array([-fwd[1], fwd[0]])          # 90° CCW of forward
+        shifted = kpts - wrist
+        local = np.column_stack([shifted @ fwd, shifted @ side])
+        return local / scale
 
-    # ── Rotation detection ────────────────────────────────────────────────────
+    def _tip_local_angles(self, local: np.ndarray) -> np.ndarray:
+        """Angular position (rad) of each tracked fingertip in the local frame."""
+        return np.array([
+            np.arctan2(local[tip, 1], local[tip, 0]) for tip in _ROT_TIPS
+        ])
 
-    def _is_finger_rotating(self, angle: float) -> bool:
+    # ── History management ────────────────────────────────────────────────────
+
+    def _update_histories(self, kpts: np.ndarray) -> None:
+        palm = self._palm_size(kpts)
+        self._wrist_pos_hist.append(kpts[WRIST].copy())
+        self._palm_size_hist.append(palm)
+        self._local_angles_hist.append(self._tip_local_angles(self._to_local(kpts)))
+
+    # ── Dual screwing criterion ───────────────────────────────────────────────
+
+    def _wrist_stable(self) -> bool:
         """
-        Direction-agnostic: catches both one-way and back-and-forth screwing.
-        Requires avg |Δangle| > 5°/frame AND ≥4 of 5 recent frames actively
-        moving (rejects single-frame jumps from hand repositioning).
+        Returns True when the wrist hasn't moved much in world coordinates.
+        Threshold: max displacement from window centroid < 25 % of palm size.
+        This rejects whole-hand rotation/translation while allowing natural tremor.
         """
-        self._thumb_angle_hist.append(angle)
-        if len(self._thumb_angle_hist) < 6:
+        if len(self._wrist_pos_hist) < 8:
             return False
-        arr = np.array(self._thumb_angle_hist)
-        diffs = ((np.diff(arr) + 180.0) % 360.0) - 180.0
-        recent = diffs[-5:]
-        return (float(np.mean(np.abs(recent))) > 5.0 and
-                int(np.sum(np.abs(recent) > 3.0)) >= 4)
+        pos      = np.array(self._wrist_pos_hist)          # (N, 2)
+        avg_palm = float(np.mean(self._palm_size_hist))
+        center   = pos.mean(axis=0)
+        max_disp = float(np.max(np.linalg.norm(pos - center, axis=1)))
+        return max_disp < avg_palm * 0.25
+
+    def _fingers_rotating_locally(self) -> bool:
+        """
+        Returns True when all three tracked fingertips are actively rotating
+        in the palm's local frame (i.e. relative to the wrist).
+
+        Criterion (direction-agnostic, catches back-and-forth screwing):
+          - mean |Δangle| across thumb + index + middle > 4 °/frame
+          - at least 3 of the 5 most recent frames each show mean > 3 °/frame
+        """
+        if len(self._local_angles_hist) < 7:
+            return False
+        angles = np.array(self._local_angles_hist)          # (N, 3)
+        diffs  = np.diff(angles, axis=0)                    # (N-1, 3)
+        diffs  = ((diffs + np.pi) % (2 * np.pi)) - np.pi   # wrap to [−π, π]
+        recent = diffs[-5:]                                  # (5, 3)
+
+        mean_speed   = float(np.mean(np.abs(recent)))
+        frame_speeds = np.mean(np.abs(recent), axis=1)      # (5,) per-frame mean across tips
+        active       = int(np.sum(frame_speeds > np.radians(3)))
+        return mean_speed > np.radians(4) and active >= 3
+
+    def _is_screwing(self) -> bool:
+        """Wrist steady in world frame AND fingertips rotating in local frame."""
+        return self._wrist_stable() and self._fingers_rotating_locally()
 
     # ── Public API ────────────────────────────────────────────────────────────
 
     def recognize(self, kpts: np.ndarray, _handedness: str = "Unknown") -> str:
         """
+        Classify gesture.
+
         Args:
             kpts:        (21, 2) or (21, 3) pixel coordinates
             _handedness: unused, kept for API compatibility
@@ -102,22 +163,19 @@ class GestureRecognizer:
             return "Unknown"
 
         kpts = kpts[:, :2].astype(float)
-
-        # Always update rotation history so timing stays accurate
-        is_rotating = self._is_finger_rotating(self._thumb_palm_angle(kpts))
+        self._update_histories(kpts)
 
         ratios = self._curl_ratios(kpts)
         mean_r = float(np.mean(ratios))
         max_r  = float(np.max(ratios))
 
-        # 握拳: all 4 fingers tightly curled (>3/4 curl) — rotation not expected here
+        # 握拳: all 4 fingers tightly curled (>3/4 bend)
         if mean_r < 1.1 and max_r < 1.4:
             return "握拳 Fist"
 
         # 抓握 zone: partial curl (1/3–3/4 bend)
-        # lower bound implicit (anything above 握拳); max_r generous for finger variation
         if mean_r < 2.3 and max_r < 2.8:
-            if is_rotating:
+            if self._is_screwing():
                 return "抓握 Grasp + 转动 Rotation"
             return "抓握 Grasp"
 

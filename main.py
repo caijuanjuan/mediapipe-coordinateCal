@@ -19,8 +19,8 @@ import cv2
 
 MODEL_TYPE = "mediapipe"  # Model backend: 'mediapipe'  or  'rtmpose'
 INPUT_SOURCE = "video/hand10.mp4"  # Input:  path to a video file, or 0 / 1 / ... for a webcam index
-OUTPUT_PATH = "video/hand10-mediapipe-3.mp4"  # Output: path to save the result video, or None to skip saving
-gesture_log_file = "video/hand10-mediapipe-3.txt"  # Output: path to save the gesture log, or None to skip saving
+OUTPUT_PATH = "video/hand10-mediapipe-4.mp4"  # Output: path to save the result video, or None to skip saving
+gesture_log_file = "video/hand10-mediapipe-4.txt"  # Output: path to save the gesture log, or None to skip saving
 SHOW_PREVIEW = False  # Show a live preview window (press Q to quit early)
 
 # ════════════════════════════════════════════════════════
