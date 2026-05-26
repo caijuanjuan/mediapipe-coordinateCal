@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell(conda run -n qwen python -c \"import onnxruntime as ort; print\\('OK'\\); print\\('Providers:', ort.get_available_providers\\(\\)\\)\" 2>&1)",
+      "PowerShell(conda run -n qwen python -c \"import onnxruntime as ort; print\\('OK'\\); print\\('Providers:', ort.get_available_providers\\(\\)\\)\" 2>&1; Write-Host \"Exit: $LASTEXITCODE\")"
+    ]
+  }
+}

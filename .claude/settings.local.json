@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(/d/installPackage/annaconda/envs/qwen/python.exe -c ' *)",
+      "Bash(ls \"/d/installPackage/annaconda/envs/qwen/lib/site-packages/onnxruntime/capi/\" | grep -v \"__pycache__\")",
+      "Read(//d/installPackage/annaconda/envs/qwen/lib/site-packages/onnxruntime/capi//**)",
+      "Bash(find \"/c/Program Files/NVIDIA GPU Computing Toolkit\" -name \"cudart64_12.dll\" 2>/dev/null | head -5; find \"/d\" -name \"cudart64_12.dll\" 2>/dev/null | head -5)",
+      "Read(//c/Program Files/NVIDIA GPU Computing Toolkit/**)"
+    ]
+  }
+}
