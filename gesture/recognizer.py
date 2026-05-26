@@ -39,6 +39,10 @@ class GestureRecognizer:
     Create one instance per tracked hand to keep histories independent.
     """
 
+    # After screwing is confirmed, hold the label for this many frames so that
+    # brief low-velocity moments (direction reversals) don't break continuity.
+    _HOLDOVER_FRAMES = 15
+
     def __init__(self, history_len: int = 20):
         # World-coordinate wrist positions (raw pixels)
         self._wrist_pos_hist:    deque = deque(maxlen=history_len)
@@ -46,6 +50,8 @@ class GestureRecognizer:
         self._palm_size_hist:    deque = deque(maxlen=history_len)
         # Angular positions (rad) of [THUMB, INDEX, MIDDLE] tips in local frame
         self._local_angles_hist: deque = deque(maxlen=history_len)
+        # Frames remaining in screwing holdover
+        self._screwing_holdover: int = 0
 
     # ── Geometry ──────────────────────────────────────────────────────────────
 
@@ -110,25 +116,25 @@ class GestureRecognizer:
     def _wrist_stable(self) -> bool:
         """
         Returns True when the wrist hasn't moved much in world coordinates.
-        Threshold: max displacement from window centroid < 25 % of palm size.
-        This rejects whole-hand rotation/translation while allowing natural tremor.
+        Uses per-frame speed (not total displacement) so slow hand drift during
+        screwing doesn't disqualify the detection.
+        Threshold: avg frame-to-frame speed < 4 % of palm size.
         """
-        if len(self._wrist_pos_hist) < 8:
+        if len(self._wrist_pos_hist) < 5:
             return False
-        pos      = np.array(self._wrist_pos_hist)          # (N, 2)
-        avg_palm = float(np.mean(self._palm_size_hist))
-        center   = pos.mean(axis=0)
-        max_disp = float(np.max(np.linalg.norm(pos - center, axis=1)))
-        return max_disp < avg_palm * 0.25
+        pos  = np.array(list(self._wrist_pos_hist)[-5:])       # (5, 2)
+        palm = float(np.mean(list(self._palm_size_hist)[-5:]))
+        speeds = np.linalg.norm(np.diff(pos, axis=0), axis=1)  # (4,) px/frame
+        return float(np.mean(speeds)) < palm * 0.04
 
     def _fingers_rotating_locally(self) -> bool:
         """
-        Returns True when all three tracked fingertips are actively rotating
-        in the palm's local frame (i.e. relative to the wrist).
+        Returns True when fingertips are actively rotating relative to the palm.
 
-        Criterion (direction-agnostic, catches back-and-forth screwing):
-          - mean |Δangle| across thumb + index + middle > 4 °/frame
-          - at least 3 of the 5 most recent frames each show mean > 3 °/frame
+        Thresholds are tuned for ~1 Hz screwing (±20° amplitude ≈ 2-3 °/frame avg):
+          - mean |Δangle| across 3 tips > 2 °/frame
+          - at least 2 of the 5 most recent frames each exceed 2 °/frame
+        Direction-agnostic — catches both one-way and back-and-forth motion.
         """
         if len(self._local_angles_hist) < 7:
             return False
@@ -139,8 +145,8 @@ class GestureRecognizer:
 
         mean_speed   = float(np.mean(np.abs(recent)))
         frame_speeds = np.mean(np.abs(recent), axis=1)      # (5,) per-frame mean across tips
-        active       = int(np.sum(frame_speeds > np.radians(3)))
-        return mean_speed > np.radians(4) and active >= 3
+        active       = int(np.sum(frame_speeds > np.radians(2)))
+        return mean_speed > np.radians(2) and active >= 2
 
     def _is_screwing(self) -> bool:
         """Wrist steady in world frame AND fingertips rotating in local frame."""
@@ -176,6 +182,9 @@ class GestureRecognizer:
         # 抓握 zone: partial curl (1/3–3/4 bend)
         if mean_r < 2.3 and max_r < 2.8:
             if self._is_screwing():
+                self._screwing_holdover = self._HOLDOVER_FRAMES   # confirmed — reset/extend
+            if self._screwing_holdover > 0:
+                self._screwing_holdover -= 1
                 return "抓握 Grasp + 转动 Rotation"
             return "抓握 Grasp"
 

@@ -18,9 +18,9 @@ import cv2
 # ════════════════════════════════════════════════════════
 
 MODEL_TYPE = "mediapipe"  # Model backend: 'mediapipe'  or  'rtmpose'
-INPUT_SOURCE = "video/hand10.mp4"  # Input:  path to a video file, or 0 / 1 / ... for a webcam index
-OUTPUT_PATH = "video/hand10-mediapipe-4.mp4"  # Output: path to save the result video, or None to skip saving
-gesture_log_file = "video/hand10-mediapipe-4.txt"  # Output: path to save the gesture log, or None to skip saving
+INPUT_SOURCE = "video/cameraHand.mp4"  # Input:  path to a video file, or 0 / 1 / ... for a webcam index
+OUTPUT_PATH = "video/cameraHand-mediapipe-4.mp4"  # Output: path to save the result video, or None to skip saving
+gesture_log_file = "video/cameraHand-mediapipe-4.txt"  # Output: path to save the gesture log, or None to skip saving
 SHOW_PREVIEW = False  # Show a live preview window (press Q to quit early)
 
 # ════════════════════════════════════════════════════════
@@ -77,6 +77,7 @@ def main():
         "preview": deque(maxlen=100),
     }
     frame_idx = 0
+    fps = 0.0
     print(f"[Info] Running {detector.name}  |  Press Q to stop")
 
     while True:
@@ -120,7 +121,7 @@ def main():
         t = time.perf_counter()
         # Replace "Unknown" with empty string for display
         display_gestures = ["" if g == "Unknown" else g for g in gestures]
-        result = visualizer.draw(frame, hands, display_gestures, 0, detector.name)
+        result = visualizer.draw(frame, hands, display_gestures, fps, detector.name)
         step_times["visualize"].append(time.perf_counter() - t)
 
         # Write output
