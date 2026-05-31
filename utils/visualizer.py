@@ -51,6 +51,7 @@ class Visualizer:
         model_name: str,
     ) -> np.ndarray:
         canvas = frame.copy()
+        h_img, w_img = canvas.shape[:2]
 
         # ── OpenCV pass: skeleton + dots (no text) ────────────────────────────
         for i, (hand, _) in enumerate(zip(hands, gestures)):
@@ -58,11 +59,8 @@ class Visualizer:
             self._draw_skeleton(canvas, hand["keypoints"], hand["scores"], color)
             self._draw_keypoints(canvas, hand["keypoints"], hand["scores"])
 
-        # ── Pillow pass: all text (supports Chinese) ──────────────────────────
-        pil = Image.fromarray(canvas[:, :, ::-1])   # BGR → RGB
-        draw = ImageDraw.Draw(pil)
-        h_img, w_img = frame.shape[:2]
-
+        # ── Text pass: render each label as a small patch, paste onto canvas ──
+        # Only tiny text-sized regions go through Pillow — no full-frame roundtrip.
         for i, (hand, gesture) in enumerate(zip(hands, gestures)):
             kpts = hand["keypoints"]
             handedness = hand.get("handedness", "Unknown")
@@ -70,17 +68,15 @@ class Visualizer:
             side = handedness[0] if handedness not in ("Unknown", "") else "?"
             label = f"{side} | {gesture}"
             wx, wy = int(kpts[0][0]), int(kpts[0][1])
-            self._put_text(draw, label, wx, wy - 24, color_bgr, size=20, w=w_img, h=h_img)
+            self._put_text(canvas, label, wx, wy - 24, color_bgr, size=20)
 
-        self._put_text(draw, f"FPS: {fps:.1f}", 10, 8,
-                       (50, 230, 50), size=22, w=w_img, h=h_img)
+        self._put_text(canvas, f"FPS: {fps:.1f}", 10, 8, (50, 230, 50), size=22)
         model_text = f"Model: {model_name}"
-        font22 = self._font(22)
-        tw = draw.textlength(model_text, font=font22)
-        self._put_text(draw, model_text, int(w_img - tw - 16), 8,
-                       (50, 200, 255), size=22, w=w_img, h=h_img)
+        tw = self._font(22).getlength(model_text)
+        self._put_text(canvas, model_text, int(w_img - tw - 16), 8,
+                       (50, 200, 255), size=22)
 
-        return np.array(pil)[:, :, ::-1]           # RGB → BGR
+        return canvas
 
     # ── Private ───────────────────────────────────────────────────────────────
 
@@ -89,23 +85,31 @@ class Visualizer:
             self._font_cache[size] = _load_font(size)
         return self._font_cache[size]
 
-    def _put_text(self, draw: ImageDraw.Draw, text: str, x: int, y: int,
-                  bgr_color: tuple, size: int, w: int, h: int):
+    def _put_text(self, canvas: np.ndarray, text: str, x: int, y: int,
+                  bgr_color: tuple, size: int):
+        """Render `text` onto a small black-boxed patch and paste it into the
+        BGR `canvas` in place. Only the text-sized region touches Pillow."""
         font = self._font(size)
-        rgb = (bgr_color[2], bgr_color[1], bgr_color[0])
-
-        # Measure text
-        bbox = draw.textbbox((0, 0), text, font=font)
-        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-
-        # Clamp to frame
+        h_img, w_img = canvas.shape[:2]
         pad = 4
-        x = max(pad, min(x, w - tw - pad * 2))
-        y = max(pad, min(y, h - th - pad * 2))
 
-        # Black background box
-        draw.rectangle([x - pad, y - pad, x + tw + pad, y + th + pad], fill=(0, 0, 0))
-        draw.text((x, y), text, font=font, fill=rgb)
+        # Glyph bbox relative to draw origin (handles ascender/left bearing)
+        l, t, r, b = font.getbbox(text)
+        tw, th = r - l, b - t
+
+        # Clamp text origin so the whole box stays inside the frame
+        x = max(pad, min(x, w_img - tw - pad * 2))
+        y = max(pad, min(y, h_img - th - pad * 2))
+        box_x, box_y = x - pad, y - pad
+        box_w, box_h = tw + 2 * pad, th + 2 * pad
+
+        # Render onto a tiny RGB patch (black background)
+        patch = Image.new("RGB", (box_w, box_h), (0, 0, 0))
+        rgb = (bgr_color[2], bgr_color[1], bgr_color[0])
+        ImageDraw.Draw(patch).text((pad - l, pad - t), text, font=font, fill=rgb)
+
+        # Paste back as BGR (RGB → BGR via channel reverse)
+        canvas[box_y:box_y + box_h, box_x:box_x + box_w] = np.asarray(patch)[:, :, ::-1]
 
     def _draw_skeleton(self, canvas, kpts, scores, color):
         for a, b in HAND_CONNECTIONS:

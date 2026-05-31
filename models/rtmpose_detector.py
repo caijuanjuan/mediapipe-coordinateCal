@@ -14,7 +14,17 @@ def _inject_torch_cuda_path():
         pass
 
 
-def _select_device() -> str:
+_GPU_ALIASES = {"gpu", "cuda"}
+
+
+def _select_device(prefer: str = "auto") -> str:
+    """Resolve the ONNXRuntime device.
+
+    prefer: 'cpu' forces CPU; 'gpu'/'cuda'/'auto' try CUDA, falling back to CPU
+    when onnxruntime-gpu / CUDAExecutionProvider is unavailable.
+    """
+    if prefer.strip().lower() == "cpu":
+        return "cpu"
     _inject_torch_cuda_path()
     try:
         import onnxruntime as ort
@@ -138,7 +148,7 @@ class RTMPoseHandDetector(HandDetector):
     # Lowered from 0.5 → 0.3 to catch fists and partially occluded hands
     MIN_CONFIDENCE = 0.3
 
-    def __init__(self):
+    def __init__(self, device: str = "auto"):
         try:
             from rtmlib import Hand as RTMHand
         except ImportError as e:
@@ -147,7 +157,7 @@ class RTMPoseHandDetector(HandDetector):
                 "Then install onnxruntime or onnxruntime-gpu."
             ) from e
 
-        self._device = _select_device()
+        self._device = _select_device(device)
         self._hand = RTMHand(
             backend="onnxruntime",
             device=self._device,

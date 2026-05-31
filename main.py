@@ -17,9 +17,10 @@ import cv2
 # ════════════════════════════════════════════════════════
 
 MODEL_TYPE = "mediapipe"  # Model backend: 'mediapipe'  or  'rtmpose'
+DEVICE = "gpu"  # Inference device: 'cpu'  or  'gpu' (auto-falls back to CPU if unavailable)
 INPUT_SOURCE = "video/hand.mp4"  # Input:  path to a video file, or 0 / 1 / ... for a webcam index
-OUTPUT_PATH = "video/hand-mediapipe-1.mp4"  # Output: path to save the result video, or None to skip saving
-gesture_log_file = "video/hand-mediapipe-1.txt"  # Output: path to save the gesture log, or None to skip saving
+OUTPUT_PATH = "video/hand-mediapipe-2-gpu.mp4"  # Output: path to save the result video, or None to skip saving
+gesture_log_file = "video/hand-mediapipe-2-gpu.txt"  # Output: path to save the gesture log, or None to skip saving
 SHOW_PREVIEW = False  # Show a live preview window (press Q to quit early)
 
 # ════════════════════════════════════════════════════════
@@ -31,7 +32,7 @@ def main():
     from utils import Visualizer
 
     # ── Init ─────────────────────────────────────────────────────────────────
-    detector = get_detector(MODEL_TYPE)
+    detector = get_detector(MODEL_TYPE, DEVICE)
     recognizers: dict = {}   # handedness → GestureRecognizer (one per hand)
     visualizer = Visualizer()
     # ── Open source ──────────────────────────────────────────────────────────
@@ -163,7 +164,7 @@ def main():
     print(f"\n[Done] {frame_idx} frames  |  avg FPS: {avg_fps:.1f}")
     if OUTPUT_PATH:
         print(f"[Done] Saved → {Path(OUTPUT_PATH).resolve()}")
-    print(f"[Done] Gesture log → {Path('output.txt').resolve()}")
+    print(f"[Done] Gesture log → {Path(gesture_log_file).resolve()}")
 
 
 if __name__ == "__main__":
