@@ -4,12 +4,20 @@ from PIL import Image, ImageDraw, ImageFont
 
 from config import HAND_CONNECTIONS, LANDMARK_COLORS, HAND_PALETTE
 
-# Windows system Chinese fonts, tried in order
+# Chinese fonts, tried in order (Windows paths first, then Linux)
 _FONT_CANDIDATES = [
-    "C:/Windows/Fonts/msyh.ttc",    # 微软雅黑
-    "C:/Windows/Fonts/msyhbd.ttc",  # 微软雅黑 Bold
-    "C:/Windows/Fonts/simhei.ttf",  # 黑体
-    "C:/Windows/Fonts/simsun.ttc",  # 宋体
+    # Windows
+    "C:/Windows/Fonts/msyh.ttc",
+    "C:/Windows/Fonts/msyhbd.ttc",
+    "C:/Windows/Fonts/simhei.ttf",
+    "C:/Windows/Fonts/simsun.ttc",
+    # Linux (Noto CJK / Droid fallback)
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJKsc-Regular.otf",
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
 ]
 
 
