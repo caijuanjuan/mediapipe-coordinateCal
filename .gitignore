@@ -1,5 +1,3 @@
-*.mp4
-*.txt
 video
 *.pyc
 __pycache__/

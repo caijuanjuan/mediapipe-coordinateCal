@@ -1,0 +1,14 @@
+opencv-python>=4.8.0
+numpy>=1.24.0,<2.0
+mediapipe>=0.10.0
+rtmlib>=0.0.8
+Pillow>=9.0.0
+
+# onnxruntime 1.16.x is the last version compatible with this conda env toolchain.
+# 1.17+ / 1.23+ cause DLL init failures on some Windows setups.
+
+# CPU only:
+# onnxruntime==1.16.3
+
+# CUDA (RTX GPU, driver CUDA 12+):
+onnxruntime-gpu==1.18.1
