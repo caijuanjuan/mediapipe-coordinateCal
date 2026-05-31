@@ -2,6 +2,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+import cv2
 import numpy as np
 import mediapipe as mp
 from mediapipe.tasks import python as mp_python
@@ -53,9 +54,22 @@ class MediaPipeHandDetector(HandDetector):
         self._t0 = time.monotonic()
         print("[MediaPipe] Initialized (Tasks API) — running on CPU")
 
+    # Resize input to this width before inference; None = no resize.
+    # MediaPipe's palm detector runs at 192×192 internally, so anything above
+    # ~384px wide gives the same detection quality with less preprocessing cost.
+    INFERENCE_WIDTH = 640
+
     def detect(self, frame: np.ndarray) -> list:
         h, w = frame.shape[:2]
-        rgb = np.ascontiguousarray(frame[:, :, ::-1])
+
+        if self.INFERENCE_WIDTH and w > self.INFERENCE_WIDTH:
+            scale = self.INFERENCE_WIDTH / w
+            small = cv2.resize(frame, (self.INFERENCE_WIDTH, int(h * scale)),
+                               interpolation=cv2.INTER_LINEAR)
+        else:
+            small = frame
+
+        rgb = np.ascontiguousarray(small[:, :, ::-1])
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
 
         # VIDEO mode requires strictly monotonically increasing timestamps (ms)
