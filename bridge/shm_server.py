@@ -1,9 +1,9 @@
 """
-Shared-memory hand-detection service.
+Shared-memory hand-detection service (cross-platform: Linux / Windows).
 
 Run this as a standalone process (the C++/Qt app launches it, e.g. via
-QProcess, or you start it manually). It creates the POSIX shared-memory
-segments and named semaphores, then loops forever:
+QProcess, or you start it manually). It creates the shared-memory segments and
+named semaphores, then loops forever:
 
     wait for a frame  →  detect + recognize gesture  →  write JSON result  →  signal
 
@@ -13,19 +13,18 @@ Usage:
     python -m bridge.shm_server                       # default: mediapipe / gpu
     python -m bridge.shm_server --model rtmpose --device cpu
 
-Dependencies: posix_ipc  (pip install posix-ipc)
+Dependencies: posix-ipc on Linux/macOS only (Windows uses the stdlib backend).
 """
 
 import argparse
 import json
-import mmap
 import signal
 import struct
 import sys
 
 import numpy as np
-import posix_ipc
 
+from . import ipc
 from . import protocol as P
 from .hand_session import HandSession
 
@@ -35,26 +34,16 @@ class _Service:
         self.session = HandSession(model_type, device)
         self._running = True
 
-        # Reset any stale objects left behind by a previous crashed run, so we
-        # always start from a known state (semaphores back to 0).
+        # Reset any stale POSIX objects from a previous crashed run so we start
+        # from a known state (no-op on Windows — kernel objects auto-free).
         self._unlink_existing()
 
         # Create fresh shared memory + semaphores. The service owns their
-        # lifecycle and unlinks them on exit; the C++ client only opens them.
-        self._frame_shm = posix_ipc.SharedMemory(
-            P.FRAME_SHM_NAME, posix_ipc.O_CREAT, size=P.FRAME_SHM_SIZE)
-        self._frame_map = mmap.mmap(self._frame_shm.fd, P.FRAME_SHM_SIZE)
-        self._frame_shm.close_fd()
-
-        self._result_shm = posix_ipc.SharedMemory(
-            P.RESULT_SHM_NAME, posix_ipc.O_CREAT, size=P.RESULT_SHM_SIZE)
-        self._result_map = mmap.mmap(self._result_shm.fd, P.RESULT_SHM_SIZE)
-        self._result_shm.close_fd()
-
-        self._sem_frame = posix_ipc.Semaphore(
-            P.SEM_FRAME_READY, posix_ipc.O_CREAT, initial_value=0)
-        self._sem_result = posix_ipc.Semaphore(
-            P.SEM_RESULT_READY, posix_ipc.O_CREAT, initial_value=0)
+        # lifecycle; the C++ client only attaches to them.
+        self._frame = ipc.SharedMem(P.FRAME_SHM_NAME, P.FRAME_SHM_SIZE, create=True)
+        self._result = ipc.SharedMem(P.RESULT_SHM_NAME, P.RESULT_SHM_SIZE, create=True)
+        self._sem_frame = ipc.NamedSemaphore(P.SEM_FRAME_READY, create=True, initial=0)
+        self._sem_result = ipc.NamedSemaphore(P.SEM_RESULT_READY, create=True, initial=0)
 
         print(f"[Service] Ready — model={self.session.model_name}", flush=True)
         print(f"[Service] frame shm={P.FRAME_SHM_NAME} ({P.FRAME_SHM_SIZE} B), "
@@ -62,16 +51,10 @@ class _Service:
 
     @staticmethod
     def _unlink_existing():
-        for unlink, name in (
-            (posix_ipc.unlink_shared_memory, P.FRAME_SHM_NAME),
-            (posix_ipc.unlink_shared_memory, P.RESULT_SHM_NAME),
-            (posix_ipc.unlink_semaphore, P.SEM_FRAME_READY),
-            (posix_ipc.unlink_semaphore, P.SEM_RESULT_READY),
-        ):
-            try:
-                unlink(name)
-            except posix_ipc.ExistentialError:
-                pass
+        ipc.unlink_shm(P.FRAME_SHM_NAME)
+        ipc.unlink_shm(P.RESULT_SHM_NAME)
+        ipc.unlink_sem(P.SEM_FRAME_READY)
+        ipc.unlink_sem(P.SEM_RESULT_READY)
 
     def stop(self, *_):
         self._running = False
@@ -82,12 +65,13 @@ class _Service:
             pass
 
     def run(self):
+        fbuf = self._frame.buf
         while self._running:
             self._sem_frame.acquire()
             if not self._running:
                 break
 
-            magic, frame_id, w, h, c = P.unpack_frame_header(self._frame_map)
+            magic, frame_id, w, h, c = P.unpack_frame_header(fbuf)
             if magic != P.MAGIC:
                 print(f"[Service] bad magic {magic:#x}; skipping frame", flush=True)
                 self._write_result({"fps": 0.0, "model": self.session.model_name,
@@ -97,7 +81,7 @@ class _Service:
 
             nbytes = w * h * c
             frame = np.frombuffer(
-                self._frame_map, dtype=np.uint8, count=nbytes, offset=P.FRAME_DATA_OFFSET
+                fbuf, dtype=np.uint8, count=nbytes, offset=P.FRAME_DATA_OFFSET
             ).reshape(h, w, c)
 
             try:
@@ -117,8 +101,9 @@ class _Service:
                 {"fps": result.get("fps", 0.0), "model": result.get("model", ""),
                  "hands": [], "frame_id": result.get("frame_id", 0)}
             ).encode("utf-8")
-        self._result_map[0:P.RESULT_DATA_OFFSET] = struct.pack(P.RESULT_LEN_FMT, len(payload))
-        self._result_map[P.RESULT_DATA_OFFSET:P.RESULT_DATA_OFFSET + len(payload)] = payload
+        rbuf = self._result.buf
+        rbuf[0:P.RESULT_DATA_OFFSET] = struct.pack(P.RESULT_LEN_FMT, len(payload))
+        rbuf[P.RESULT_DATA_OFFSET:P.RESULT_DATA_OFFSET + len(payload)] = payload
 
     def close(self):
         print("[Service] Shutting down…", flush=True)
@@ -126,14 +111,9 @@ class _Service:
             self.session.close()
         except Exception:
             pass
-        for m in (self._frame_map, self._result_map):
+        for obj in (self._frame, self._result, self._sem_frame, self._sem_result):
             try:
-                m.close()
-            except Exception:
-                pass
-        for sem in (self._sem_frame, self._sem_result):
-            try:
-                sem.close()
+                obj.close()
             except Exception:
                 pass
         self._unlink_existing()
@@ -147,7 +127,8 @@ def main():
 
     svc = _Service(args.model, args.device)
     signal.signal(signal.SIGINT, svc.stop)
-    signal.signal(signal.SIGTERM, svc.stop)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, svc.stop)
     try:
         svc.run()
     finally:

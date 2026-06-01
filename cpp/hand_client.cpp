@@ -1,14 +1,19 @@
 #include "hand_client.h"
 
-#include <fcntl.h>
-#include <semaphore.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#ifdef _WIN32
+#  define WIN32_LEAN_AND_MEAN
+#  include <windows.h>
+#else
+#  include <fcntl.h>
+#  include <semaphore.h>
+#  include <sys/mman.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
+#  include <cerrno>
+#  include <ctime>
+#endif
 
-#include <cerrno>
 #include <cstring>
-#include <ctime>
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -17,19 +22,86 @@
 
 namespace handbridge {
 
+// ── OS primitives (the ONLY platform-specific code). nullptr == failure. ────
 namespace {
 
-// Map an existing POSIX shared-memory object read/write. Returns nullptr if it
-// does not exist yet (service not started) or on error.
-void* openShm(const char* name, std::size_t size) {
+void* osOpenShm(const char* name, std::size_t size) {
+#ifdef _WIN32
+    HANDLE h = ::OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, name);
+    if (!h) return nullptr;
+    void* p = ::MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, size);
+    ::CloseHandle(h);  // the mapped view stays valid after closing the handle
+    return p;
+#else
     int fd = ::shm_open(name, O_RDWR, 0666);
     if (fd < 0) return nullptr;
     void* p = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     ::close(fd);
     return (p == MAP_FAILED) ? nullptr : p;
+#endif
+}
+
+void osCloseShm(void* p, std::size_t size) {
+    if (!p) return;
+#ifdef _WIN32
+    (void)size;
+    ::UnmapViewOfFile(p);
+#else
+    ::munmap(p, size);
+#endif
+}
+
+void* osOpenSem(const char* name) {
+#ifdef _WIN32
+    return ::OpenSemaphoreA(SEMAPHORE_ALL_ACCESS, FALSE, name);  // NULL on failure
+#else
+    sem_t* s = ::sem_open(name, 0);
+    return (s == SEM_FAILED) ? nullptr : s;
+#endif
+}
+
+void osCloseSem(void* s) {
+    if (!s) return;
+#ifdef _WIN32
+    ::CloseHandle(s);
+#else
+    ::sem_close(static_cast<sem_t*>(s));
+#endif
+}
+
+bool osSemPost(void* s) {
+#ifdef _WIN32
+    return ::ReleaseSemaphore(s, 1, nullptr) != 0;
+#else
+    return ::sem_post(static_cast<sem_t*>(s)) == 0;
+#endif
+}
+
+bool osSemWait(void* s, int waitMs) {
+#ifdef _WIN32
+    DWORD ms = (waitMs <= 0) ? INFINITE : static_cast<DWORD>(waitMs);
+    return ::WaitForSingleObject(s, ms) == WAIT_OBJECT_0;
+#else
+    sem_t* sem = static_cast<sem_t*>(s);
+    if (waitMs <= 0) {
+        int rc;
+        while ((rc = ::sem_wait(sem)) != 0 && errno == EINTR) {}
+        return rc == 0;
+    }
+    struct timespec ts{};
+    ::clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec  += waitMs / 1000;
+    ts.tv_nsec += (waitMs % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
+    int rc;
+    while ((rc = ::sem_timedwait(sem, &ts)) != 0 && errno == EINTR) {}
+    return rc == 0;
+#endif
 }
 
 }  // namespace
+
+// ── Cross-platform client logic ─────────────────────────────────────────────
 
 HandClient::~HandClient() { disconnect(); }
 
@@ -37,15 +109,12 @@ bool HandClient::connect(int timeoutMs) {
     const int stepMs = 50;
     int waited = 0;
     while (true) {
-        framePtr_  = openShm(FRAME_SHM_NAME,  FRAME_SHM_SIZE);
-        resultPtr_ = openShm(RESULT_SHM_NAME, RESULT_SHM_SIZE);
-        semFrame_  = ::sem_open(SEM_FRAME_READY,  0);
-        semResult_ = ::sem_open(SEM_RESULT_READY, 0);
+        framePtr_  = osOpenShm(FRAME_SHM_NAME,  FRAME_SHM_SIZE);
+        resultPtr_ = osOpenShm(RESULT_SHM_NAME, RESULT_SHM_SIZE);
+        semFrame_  = osOpenSem(SEM_FRAME_READY);
+        semResult_ = osOpenSem(SEM_RESULT_READY);
 
-        const bool ok = framePtr_ && resultPtr_ &&
-                        static_cast<sem_t*>(semFrame_)  != SEM_FAILED &&
-                        static_cast<sem_t*>(semResult_) != SEM_FAILED;
-        if (ok) {
+        if (framePtr_ && resultPtr_ && semFrame_ && semResult_) {
             connected_ = true;
             lastError_.clear();
             return true;
@@ -93,26 +162,13 @@ bool HandClient::process(const cv::Mat& bgr, HandResult& out, int waitMs) {
     }
 
     // ── Signal frame ready, then wait for the result ───────────────────────
-    if (::sem_post(static_cast<sem_t*>(semFrame_)) != 0) {
-        lastError_ = QStringLiteral("sem_post failed: %1").arg(std::strerror(errno));
+    if (!osSemPost(semFrame_)) {
+        lastError_ = QStringLiteral("failed to signal frame-ready semaphore");
         return false;
     }
-
-    auto* semRes = static_cast<sem_t*>(semResult_);
-    if (waitMs <= 0) {
-        while (::sem_wait(semRes) != 0 && errno == EINTR) {}
-    } else {
-        struct timespec ts{};
-        ::clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_sec  += waitMs / 1000;
-        ts.tv_nsec += (waitMs % 1000) * 1000000L;
-        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
-        int rc;
-        while ((rc = ::sem_timedwait(semRes, &ts)) != 0 && errno == EINTR) {}
-        if (rc != 0) {
-            lastError_ = QStringLiteral("timed out waiting for result (service stalled?)");
-            return false;
-        }
+    if (!osSemWait(semResult_, waitMs)) {
+        lastError_ = QStringLiteral("timed out waiting for result (service stalled?)");
+        return false;
     }
 
     // ── Read JSON result ────────────────────────────────────────────────────
@@ -162,11 +218,10 @@ bool HandClient::parseResult(const char* json, int len, HandResult& out) {
 }
 
 void HandClient::disconnect() {
-    if (framePtr_)  { ::munmap(framePtr_,  FRAME_SHM_SIZE);  framePtr_  = nullptr; }
-    if (resultPtr_) { ::munmap(resultPtr_, RESULT_SHM_SIZE); resultPtr_ = nullptr; }
-    if (semFrame_  && static_cast<sem_t*>(semFrame_)  != SEM_FAILED) ::sem_close(static_cast<sem_t*>(semFrame_));
-    if (semResult_ && static_cast<sem_t*>(semResult_) != SEM_FAILED) ::sem_close(static_cast<sem_t*>(semResult_));
-    semFrame_ = semResult_ = nullptr;
+    osCloseShm(framePtr_,  FRAME_SHM_SIZE);  framePtr_  = nullptr;
+    osCloseShm(resultPtr_, RESULT_SHM_SIZE); resultPtr_ = nullptr;
+    osCloseSem(semFrame_);  semFrame_  = nullptr;
+    osCloseSem(semResult_); semResult_ = nullptr;
     connected_ = false;
 }
 

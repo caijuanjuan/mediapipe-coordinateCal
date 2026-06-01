@@ -7,11 +7,19 @@
 
 namespace handbridge {
 
-// POSIX object names (must start with '/').
+// Object names. POSIX requires a leading '/'; Windows kernel object names must
+// NOT have one. Mirror of the platform branch in bridge/protocol.py.
+#ifdef _WIN32
+constexpr const char* FRAME_SHM_NAME  = "hand_frame";
+constexpr const char* RESULT_SHM_NAME = "hand_result";
+constexpr const char* SEM_FRAME_READY  = "hand_frame_ready";
+constexpr const char* SEM_RESULT_READY = "hand_result_ready";
+#else
 constexpr const char* FRAME_SHM_NAME  = "/hand_frame";
 constexpr const char* RESULT_SHM_NAME = "/hand_result";
 constexpr const char* SEM_FRAME_READY  = "/hand_frame_ready";
 constexpr const char* SEM_RESULT_READY = "/hand_result_ready";
+#endif
 
 constexpr std::uint32_t MAGIC = 0x444E4148u;  // 'HAND' little-endian
 

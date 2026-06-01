@@ -31,12 +31,16 @@ Result shared memory layout:
 """
 
 import struct
+import sys
 
-# ── POSIX object names (must start with '/') ───────────────────────────────
-FRAME_SHM_NAME = "/hand_frame"
-RESULT_SHM_NAME = "/hand_result"
-SEM_FRAME_READY = "/hand_frame_ready"
-SEM_RESULT_READY = "/hand_result_ready"
+# ── Object names ───────────────────────────────────────────────────────────
+# POSIX requires a leading '/'; Windows kernel object names must NOT have one.
+# The C++ side picks the same spelling via #ifdef _WIN32 in hand_protocol.h.
+_WIN = sys.platform == "win32"
+FRAME_SHM_NAME = "hand_frame" if _WIN else "/hand_frame"
+RESULT_SHM_NAME = "hand_result" if _WIN else "/hand_result"
+SEM_FRAME_READY = "hand_frame_ready" if _WIN else "/hand_frame_ready"
+SEM_RESULT_READY = "hand_result_ready" if _WIN else "/hand_result_ready"
 
 # ── Magic + header ─────────────────────────────────────────────────────────
 MAGIC = 0x444E4148  # 'HAND' little-endian

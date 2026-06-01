@@ -22,8 +22,11 @@ target_link_libraries(hand_bridge PUBLIC
     ${OpenCV_LIBS}
 )
 target_include_directories(hand_bridge PUBLIC ${OpenCV_INCLUDE_DIRS})
-# POSIX shared memory + semaphores: librt / libpthread (no-op on modern glibc).
-target_link_libraries(hand_bridge PUBLIC rt pthread)
+# POSIX shared memory + semaphores need librt / libpthread on Linux.
+# Windows uses CreateFileMapping/CreateSemaphore from kernel32 (always linked).
+if(UNIX)
+    target_link_libraries(hand_bridge PUBLIC rt pthread)
+endif()
 
 # ── Demo executable ─────────────────────────────────────────────────────────
 add_executable(hand_example example_main.cpp)

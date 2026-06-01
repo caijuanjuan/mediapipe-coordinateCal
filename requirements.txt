@@ -3,7 +3,7 @@ numpy>=1.24.0,<2.0
 mediapipe>=0.10.0
 rtmlib>=0.0.8
 Pillow>=9.0.0
-posix-ipc>=1.1.1   # shared-memory + named semaphores for the C++/Qt bridge (bridge/)
+posix-ipc>=1.1.1 ; sys_platform != "win32"   # C++/Qt bridge IPC (bridge/); Windows uses the stdlib backend
 
 # onnxruntime 1.16.x is the last version compatible with this conda env toolchain.
 # 1.17+ / 1.23+ cause DLL init failures on some Windows setups.

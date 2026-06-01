@@ -143,8 +143,34 @@ py->start();
 
 ## 5. 依赖
 
-- **Python**：`pip install posix-ipc`（已加入 `requirements.txt`），其余沿用现有 mediapipe/opencv 等。
-- **C++**：Qt5 或 Qt6（Core, Gui）、OpenCV4、Linux（POSIX 共享内存/信号量，`-lrt -lpthread`）。
+- **Python**：
+  - Linux/macOS：`pip install posix-ipc`（已按平台条件加入 `requirements.txt`）。
+  - Windows：**无需额外依赖**，用标准库 `mmap`(tagname) + `ctypes` 调 kernel32。
+  - 其余（mediapipe / opencv 等）两平台相同。
+- **C++**：Qt5 或 Qt6（Core, Gui）、OpenCV4。
+  - Linux：POSIX 共享内存/信号量，链接 `-lrt -lpthread`（CMake 已自动按 `if(UNIX)` 处理）。
+  - Windows：用 `CreateFileMapping`/`CreateSemaphore`（kernel32，默认链接），无需额外库。
+
+---
+
+## 5b. Windows 与 Linux 的差异（同一套代码已兼容两端）
+
+业务逻辑与绘制**完全跨平台**，只有「共享内存 + 信号量」这层 OS 原语不同，已分别封装：
+
+| 层 | Linux | Windows | 封装位置 |
+|---|---|---|---|
+| Python IPC | `posix_ipc`（`shm_open`/`sem_open`）| stdlib `mmap(tagname)` + `ctypes`→kernel32 | `bridge/ipc.py`（按平台自动切换）|
+| C++ IPC | `<sys/mman.h>` / `<semaphore.h>` | `CreateFileMapping` / `CreateSemaphore` | `cpp/hand_client.cpp`（`#ifdef _WIN32` 分支）|
+| 对象命名 | 需带前导 `/`（如 `/hand_frame`）| **不能**带 `/`（如 `hand_frame`）| `protocol.py` / `hand_protocol.h` 按平台选择 |
+
+完全不变的文件（两端共用）：`hand_session.py`、`hand_visualizer.{h,cpp}`、JSON 结果结构、握手时序。
+
+**Windows 注意事项**：
+- Python 服务进程与 C++ 程序需运行在**同一个 Windows 登录会话**下（命名内核对象默认在会话命名空间）。
+  用 `QProcess` 由 Qt 程序拉起 Python 即满足此条件。
+- Windows 上内核对象在最后一个句柄关闭时自动销毁，**无需手动清理**（不像 POSIX 共享内存会残留）。
+- conda 环境照常：`conda activate <env> && python -m bridge.shm_server`（PowerShell 同理）。
+- C++ 用 MSVC 构建时，CMake 的 `find_package(Qt..)` 与 `find_package(OpenCV)` 需指向 Windows 上安装的 Qt / OpenCV（设置 `CMAKE_PREFIX_PATH`）。
 
 ---
 
