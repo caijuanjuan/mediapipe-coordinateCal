@@ -17,10 +17,10 @@ import cv2
 # ════════════════════════════════════════════════════════
 
 MODEL_TYPE = "mediapipe"  # Model backend: 'mediapipe'  or  'rtmpose'
-DEVICE = "gpu"  # Inference device: 'cpu'  or  'gpu' (auto-falls back to CPU if unavailable)
+DEVICE = "cpu"  # Inference device: 'cpu'  or  'gpu' (auto-falls back to CPU if unavailable)
 INPUT_SOURCE = "video/hand.mp4"  # Input:  path to a video file, or 0 / 1 / ... for a webcam index
-OUTPUT_PATH = "video/hand-mediapipe-2-gpu.mp4"  # Output: path to save the result video, or None to skip saving
-gesture_log_file = "video/hand-mediapipe-2-gpu.txt"  # Output: path to save the gesture log, or None to skip saving
+OUTPUT_PATH = "video/hand-mediapipe-{}-3.mp4".format(DEVICE)  # Output: path to save the result video, or None to skip saving
+gesture_log_file = "video/hand-mediapipe-{}-3.txt".format(DEVICE)  # Output: path to save the gesture log, or None to skip saving
 SHOW_PREVIEW = False  # Show a live preview window (press Q to quit early)
 
 # ════════════════════════════════════════════════════════
@@ -78,6 +78,7 @@ def main():
     }
     frame_idx = 0
     fps = 0.0
+    loop_start = time.perf_counter()
     print(f"[Info] Running {detector.name}  |  Press Q to stop")
 
     while True:
@@ -160,7 +161,8 @@ def main():
     cv2.destroyAllWindows()
     detector.close()
 
-    avg_fps = len(frame_times) / sum(frame_times) if frame_times else 0.0
+    total_time = time.perf_counter() - loop_start
+    avg_fps = frame_idx / total_time if total_time > 0 else 0.0
     print(f"\n[Done] {frame_idx} frames  |  avg FPS: {avg_fps:.1f}")
     if OUTPUT_PATH:
         print(f"[Done] Saved → {Path(OUTPUT_PATH).resolve()}")
